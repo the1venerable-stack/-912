@@ -1,12 +1,10 @@
 --[[
-	🌊 NEXUS GATE — بوابة الدخول السريع (v1.0)
-	▶ أداة خفيفة ومخصصة لتسريع فتح Blox Fruits ومعالجة تعليق شاشة:
-	  "Checking last sea | Receiving the game"
-	▶ المزايا:
-	  • تعمل فوراً دون انتظار تجمد التحميل (تظهر حتى أثناء شاشة الانتظار)
-	  • تخفيف الرسوميات تلقائياً لتقليل الضغط على الجوال أثناء استلام بيانات البحر
-	  • اختيار الفريق تلقائياً (Pirates / Marines) فور استجابة السيرفر
-	  • إخفاء واجهة التحميل العالقة + تبديل تلقائي لسيرفر خفيف عند طول التعليق
+	🌊 NEXUS GATE — بوابة الدخول السريع (v1.2)
+	▶ مخصص لمعالجة تعليق شاشة: "Checking last sea | Receiving the game"
+	▶ تحديث v1.2:
+	  • عرض الواجهة في gethui / CoreGui بأعلى أولوية (DisplayOrder = 2e9) لتظهر دائماً فوق شاشة التحميل
+	  • عدم الخروج أبداً قبل جاهزية PlayerGui
+	  • أزرار انتقال مباشر إلى البحر 1 / 2 / 3 أو سيرفر خفيف إذا بقي السيرفر معلقاً
 --]]
 
 local Players = game:GetService("Players")
@@ -17,12 +15,28 @@ local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local Lighting = game:GetService("Lighting")
 local Workspace = game:GetService("Workspace")
+local CoreGui = game:GetService("CoreGui")
 
-local localPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
-local playerGui = localPlayer:WaitForChild("PlayerGui", 15)
-if not playerGui then return end
+while not Players.LocalPlayer do
+	task.wait(0.1)
+end
+local localPlayer = Players.LocalPlayer
 
--- تنظيف أي نسخة سابقة من الأداة
+-- تحديد أفضل حاوية تظهر فوق شاشة التحميل
+local function getGuiParent()
+	if type(gethui) == "function" then
+		local ok, hui = pcall(gethui)
+		if ok and hui then return hui end
+	end
+	local okCore = pcall(function() return CoreGui:GetChildren() end)
+	if okCore then return CoreGui end
+	return localPlayer:FindFirstChild("PlayerGui") or localPlayer:WaitForChild("PlayerGui", 30)
+end
+
+local guiParent = getGuiParent()
+if not guiParent then return end
+
+-- تنظيف أي نسخة سابقة
 local env = (getgenv and getgenv()) or _G
 if type(env.__NexusGateCleanup) == "function" then
 	pcall(env.__NexusGateCleanup)
@@ -95,12 +109,15 @@ local function applyLiteGraphics()
 		settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
 	end)
 	pcall(function()
-		for _, obj in ipairs(Workspace:GetDescendants()) do
+		local list = Workspace:GetDescendants()
+		for i, obj in ipairs(list) do
+			if not state.running then break end
 			if obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Smoke") or obj:IsA("Fire") or obj:IsA("Sparkles") then
 				obj.Enabled = false
 			elseif obj:IsA("Decal") or obj:IsA("Texture") then
 				obj.Transparency = 1
 			end
+			if i % 250 == 0 then task.wait() end
 		end
 	end)
 end
@@ -132,8 +149,10 @@ local function tryJoinTeam(teamName)
 end
 
 local function hideStuckLoadingGuis()
+	local pg = localPlayer:FindFirstChild("PlayerGui")
+	if not pg then return 0 end
 	local hiddenCount = 0
-	for _, gui in ipairs(playerGui:GetChildren()) do
+	for _, gui in ipairs(pg:GetChildren()) do
 		if gui:IsA("ScreenGui") and gui.Name ~= "NexusGateUI" then
 			local n = gui.Name:lower()
 			local matched = n:find("loading", 1, true) ~= nil
@@ -174,38 +193,38 @@ local function fetchUrl(url)
 end
 
 local hopping = false
-local function switchLowServer()
+local function switchLowServer(targetPlaceId)
 	if hopping then return end
 	hopping = true
-	state.statusText = "جاري البحث عن سيرفر أسرع..."
+	local placeId = targetPlaceId or game.PlaceId
+	state.statusText = "جاري الانتقال لسيرفر أسرع..."
 	local ok = pcall(function()
-		local url = "https://games.roblox.com/v1/games/" .. tostring(game.PlaceId) .. "/servers/Public?sortOrder=Asc&limit=50"
+		local url = "https://games.roblox.com/v1/games/" .. tostring(placeId) .. "/servers/Public?sortOrder=Asc&limit=50"
 		local body = fetchUrl(url)
 		if body then
 			local parsed = HttpService:JSONDecode(body)
 			if parsed and type(parsed.data) == "table" then
 				for _, srv in ipairs(parsed.data) do
 					if srv.id ~= game.JobId and srv.playing and srv.maxPlayers and srv.playing > 0 and srv.playing < srv.maxPlayers then
-						TeleportService:TeleportToPlaceInstance(game.PlaceId, srv.id, localPlayer)
+						TeleportService:TeleportToPlaceInstance(placeId, srv.id, localPlayer)
 						return
 					end
 				end
 			end
 		end
-		TeleportService:Teleport(game.PlaceId, localPlayer)
+		TeleportService:Teleport(placeId, localPlayer)
 	end)
 	if not ok then
-		pcall(function() TeleportService:Teleport(game.PlaceId, localPlayer) end)
+		pcall(function() TeleportService:Teleport(placeId, localPlayer) end)
 	end
 	task.delay(6, function() hopping = false end)
 end
 
--- ===================== بناء الواجهة الجديدة (تصميم محمول مدمج) =====================
+-- ===================== بناء الواجهة =====================
 local PALETTE = {
 	bg = Color3.fromRGB(13, 24, 36),
 	header = Color3.fromRGB(19, 36, 54),
 	card = Color3.fromRGB(24, 44, 66),
-	cardHover = Color3.fromRGB(32, 58, 86),
 	accent = Color3.fromRGB(0, 210, 211),
 	accentText = Color3.fromRGB(8, 24, 30),
 	text = Color3.fromRGB(235, 245, 250),
@@ -225,15 +244,15 @@ end
 local rootGui = create("ScreenGui", {
 	Name = "NexusGateUI",
 	ResetOnSpawn = false,
-	DisplayOrder = 999,
+	DisplayOrder = 2147483647,
 	IgnoreGuiInset = true,
-}, playerGui)
+}, guiParent)
 
 local panel = create("Frame", {
 	Name = "MainPanel",
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.new(0.5, 0, 0.5, 0),
-	Size = UDim2.fromOffset(312, 410),
+	Size = UDim2.fromOffset(312, 430),
 	BackgroundColor3 = PALETTE.bg,
 	BorderSizePixel = 0,
 	ClipsDescendants = true,
@@ -246,12 +265,11 @@ local function fitViewport()
 	local cam = Workspace.CurrentCamera
 	local vp = cam and cam.ViewportSize or Vector2.new(400, 800)
 	local sx = (vp.X - 24) / 312
-	local sy = (vp.Y - 40) / 410
+	local sy = (vp.Y - 40) / 430
 	uiScale.Scale = math.clamp(math.min(sx, sy), 0.72, 1.15)
 end
 fitViewport()
 
--- شريط العنوان
 local topBar = create("Frame", {
 	Size = UDim2.new(1, 0, 0, 44),
 	BackgroundColor3 = PALETTE.header,
@@ -301,7 +319,6 @@ local btnClose = create("TextButton", {
 }, topBar)
 create("UICorner", {CornerRadius = UDim.new(0, 7)}, btnClose)
 
--- زر عائم عند التصغير
 local miniChip = create("TextButton", {
 	Position = UDim2.new(1, -92, 0.22, 0),
 	Size = UDim2.fromOffset(78, 34),
@@ -323,7 +340,6 @@ local function setPanelOpen(open)
 end
 btnMin.MouseButton1Click:Connect(function() setPanelOpen(false) end)
 
--- سحب النافذة والزر العائم
 local function makeDraggable(handle, target, onTapOnly)
 	local dragging, activeInput, startPos, origPos, moved = false, nil, nil, nil, false
 	handle.InputBegan:Connect(function(inp)
@@ -355,7 +371,6 @@ end
 makeDraggable(topBar, panel)
 makeDraggable(miniChip, miniChip, function() setPanelOpen(true) end)
 
--- جسم النافذة
 local content = create("ScrollingFrame", {
 	Position = UDim2.new(0, 0, 0, 44),
 	Size = UDim2.new(1, 0, 1, -44),
@@ -377,7 +392,6 @@ local function nextOrder()
 	return orderCounter
 end
 
--- بطاقة الحالة المباشرة
 local statusCard = create("Frame", {
 	Size = UDim2.new(1, 0, 0, 62),
 	BackgroundColor3 = PALETTE.card,
@@ -483,14 +497,12 @@ local function addActionButton(text, colorBg, colorText, onClick)
 	return b
 end
 
--- أزرار الإجراءات السريعة
 addActionButton("⚡ إخفاء شاشة التحميل الآن + دخول", PALETTE.accent, PALETTE.accentText, function()
 	local n = hideStuckLoadingGuis()
 	tryJoinTeam(state.team)
 	state.statusText = n > 0 and ("تم إخفاء " .. n .. " واجهة تحميل") or "تم إرسال طلب الدخول ✅"
 end)
 
--- اختيار الفريق المفضل
 local teamRow = create("Frame", {
 	Size = UDim2.new(1, 0, 0, 34),
 	BackgroundTransparency = 1,
@@ -546,7 +558,34 @@ btnMarines.MouseButton1Click:Connect(function()
 	tryJoinTeam("Marines")
 end)
 
--- خيارات التشغيل التلقائي
+-- أزرار الانتقال المباشر للبحار لتجاوز تعليق Checking last sea
+local seaRow = create("Frame", {
+	Size = UDim2.new(1, 0, 0, 34),
+	BackgroundTransparency = 1,
+	LayoutOrder = nextOrder(),
+}, content)
+
+local function addSeaBtn(txt, xScale, placeId)
+	local b = create("TextButton", {
+		Size = UDim2.new(0.31, 0, 1, 0),
+		Position = UDim2.new(xScale, 0, 0, 0),
+		BackgroundColor3 = PALETTE.card,
+		BorderSizePixel = 0,
+		Text = txt,
+		Font = Enum.Font.GothamBold,
+		TextSize = 11,
+		TextColor3 = PALETTE.text,
+		AutoButtonColor = false,
+	}, seaRow)
+	create("UICorner", {CornerRadius = UDim.new(0, 8)}, b)
+	b.MouseButton1Click:Connect(function()
+		task.spawn(function() switchLowServer(placeId) end)
+	end)
+end
+addSeaBtn("🌊 بحر 1", 0.69, 2753915549)
+addSeaBtn("🌊 بحر 2", 0.345, 4442272183)
+addSeaBtn("🌊 بحر 3", 0, 7449423635)
+
 addToggle("دخول الفريق تلقائياً عند جاهزية السيرفر", state.autoTeam, function(v)
 	state.autoTeam = v
 end)
@@ -557,16 +596,11 @@ end)
 
 addToggle("تخفيف الرسوميات لتسريع الفتح", state.liteModeOnStart, function(v)
 	state.liteModeOnStart = v
-	if v then applyLiteGraphics() end
+	if v then task.spawn(applyLiteGraphics) end
 end)
 
 addToggle("تبديل سيرفر تلقائي إذا علق (" .. state.timeoutSeconds .. "ث)", state.autoRejoinTimeout, function(v)
 	state.autoRejoinTimeout = v
-end)
-
-addActionButton("🚀 تسريع الجهاز (حذف المؤثرات والظلال)", nil, PALETTE.text, function()
-	applyLiteGraphics()
-	state.statusText = "تم تخفيف الرسوميات بنجاح ⚡"
 end)
 
 addActionButton("🌐 انتقال لسيرفر أقل ضغطاً (Low Players)", nil, PALETTE.warn, function()
@@ -578,7 +612,6 @@ addActionButton("🔄 إعادة الدخول للسيرفر (Rejoin)", nil, PAL
 	TeleportService:Teleport(game.PlaceId, localPlayer)
 end)
 
--- إغلاق وحذف الأداة بالكامل
 local function cleanupAll()
 	state.running = false
 	for _, conn in ipairs(activeConnections) do
@@ -592,7 +625,7 @@ end
 env.__NexusGateCleanup = cleanupAll
 btnClose.MouseButton1Click:Connect(cleanupAll)
 
--- ===================== الحلقة الرئيسية للمعالجة =====================
+-- ===================== الحلقة الرئيسية =====================
 if state.liteModeOnStart then
 	task.spawn(applyLiteGraphics)
 end
@@ -627,7 +660,6 @@ task.spawn(function()
 				state.statusText = loaded and "السيرفر يرسل بيانات البحر..." or "جاري تحميل ملفات اللعبة..."
 			end
 
-			-- إذا طال التعليق كثيراً وتجاوز المهلة المحددة، ينتقل تلقائياً لسيرفر أخف
 			if state.autoRejoinTimeout and not state.enteredGame and elapsed >= state.timeoutSeconds then
 				switchLowServer()
 			end
